@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using Microsoft.Win32;
+using NAudio.CoreAudioApi;
+using NAudio.CoreAudioApi.Interfaces;
 
 namespace CallRecordPC;
 
@@ -23,12 +26,19 @@ public static class CallAppMonitor
         ("firefox", "Browser Call"),
         ("brave", "Browser Call"),
         ("opera", "Browser Call"),
+        ("vivaldi", "Browser Call"),
+        ("comet", "Browser Call"),
         ("webex", "Webex"),
     ];
 
     public static ActiveMicSession? DetectActiveCallApp(bool allAppsEnabled)
     {
         var active = new List<ActiveMicSession>();
+
+        // 1. Primary: Inspect live WASAPI capture sessions across all active input devices.
+        ScanWasapiCaptureSessions(active);
+
+        // 2. Fallback: Inspect Windows microphone ConsentStore registry.
         ScanConsentKey(Path.Combine(MicConsentBase, "NonPackaged"), active);
         ScanConsentKey(MicConsentBase, active);
 
@@ -49,15 +59,66 @@ public static class CallAppMonitor
             }
         }
 
-        // If All Apps is enabled and another unlisted app is actively using the mic, still allow detection
-        // except self-process.
         if (allAppsEnabled)
         {
             return active.FirstOrDefault(s =>
-                !s.RawIdentifier.Contains("CallRecord-PC", StringComparison.OrdinalIgnoreCase));
+                !s.RawIdentifier.Contains("CallRecord-PC", StringComparison.OrdinalIgnoreCase) &&
+                !s.AppName.Equals("Idle", StringComparison.OrdinalIgnoreCase));
         }
 
         return null;
+    }
+
+    private static void ScanWasapiCaptureSessions(List<ActiveMicSession> results)
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
+            foreach (var device in devices)
+            {
+                try
+                {
+                    var sessions = device.AudioSessionManager.Sessions;
+                    for (int i = 0; i < sessions.Count; i++)
+                    {
+                        var session = sessions[i];
+                        if (session.State != AudioSessionState.AudioSessionStateActive) continue;
+
+                        var pid = (int)session.GetProcessID;
+                        if (pid <= 0 || pid == Environment.ProcessId) continue;
+
+                        string rawName;
+                        try
+                        {
+                            using var proc = Process.GetProcessById(pid);
+                            rawName = proc.ProcessName;
+                        }
+                        catch
+                        {
+                            rawName = session.GetSessionIdentifier ?? string.Empty;
+                        }
+
+                        if (string.IsNullOrWhiteSpace(rawName)) continue;
+                        if (rawName.Contains("CallRecord-PC", StringComparison.OrdinalIgnoreCase)) continue;
+
+                        results.Add(new ActiveMicSession(ResolveFriendlyName(rawName), rawName));
+                    }
+                }
+                catch
+                {
+                    // Ignore per-device session enumeration errors.
+                }
+                finally
+                {
+                    device.Dispose();
+                }
+            }
+        }
+        catch
+        {
+            // Ignore WASAPI enumeration failure.
+        }
     }
 
     private static void ScanConsentKey(string subKeyPath, List<ActiveMicSession> results)
@@ -71,12 +132,13 @@ public static class CallAppMonitor
             {
                 if (name.Equals("NonPackaged", StringComparison.OrdinalIgnoreCase)) continue;
                 if (name.Contains("CallRecord-PC", StringComparison.OrdinalIgnoreCase)) continue;
+
                 using var appKey = baseKey.OpenSubKey(name);
                 if (appKey == null) continue;
 
-                var startObj = appKey.GetValue("LastUsedTimeStart");
-                var stopObj = appKey.GetValue("LastUsedTimeStop");
-                if (startObj is long start && start > 0 && stopObj is long stop && stop == 0)
+                var start = ConvertToInt64(appKey.GetValue("LastUsedTimeStart"));
+                var stop = ConvertToInt64(appKey.GetValue("LastUsedTimeStop"));
+                if (start > 0 && (stop == 0 || start > stop))
                 {
                     results.Add(new ActiveMicSession(ResolveFriendlyName(name), name));
                 }
@@ -87,6 +149,15 @@ public static class CallAppMonitor
             // Ignore registry access exceptions.
         }
     }
+
+    private static long ConvertToInt64(object? value) =>
+        value switch
+        {
+            long l => l,
+            int i => i,
+            ulong ul => unchecked((long)ul),
+            _ => 0L,
+        };
 
     private static bool IsKnownCallApp(string raw)
     {

@@ -124,6 +124,7 @@ class WhatsAppCallNotificationListener : NotificationListenerService() {
 
   private fun triggerStartRecording(callerName: String) {
     if (RecorderStateHolder.state.value.isRecording) return
+    RecorderStateHolder.logEvent("Notification detected: ${callerName.ifBlank { "Call" }}")
     val started = CallRecordingService.tryStartForeground(this, callerName, isManual = false)
     if (!started) {
       CallRecordingService.postTapToRecordPrompt(this, callerName)

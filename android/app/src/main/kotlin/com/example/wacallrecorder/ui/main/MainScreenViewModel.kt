@@ -32,6 +32,7 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
   val runtimeState: StateFlow<RecorderRuntimeState> = RecorderStateHolder.state
   val autoRecordEnabled: StateFlow<Boolean> = preferences.autoRecordEnabled
   val allAppsAndPhoneEnabled: StateFlow<Boolean> = preferences.allAppsAndPhoneEnabled
+  val samsungModeEnabled: StateFlow<Boolean> = preferences.samsungModeEnabled
   val selectedAudioSource: StateFlow<AudioSourceOption> = preferences.audioSource
   val customFolderUri: StateFlow<String?> = preferences.customFolderUri
   val customFolderLabel: StateFlow<String?> = preferences.customFolderLabel
@@ -82,6 +83,13 @@ class MainScreenViewModel(application: Application) : AndroidViewModel(applicati
 
   fun setAllAppsAndPhoneEnabled(enabled: Boolean) {
     preferences.setAllAppsAndPhoneEnabled(enabled)
+  }
+
+  fun setSamsungModeEnabled(enabled: Boolean) {
+    preferences.setSamsungModeEnabled(enabled)
+    if (enabled) {
+      preferences.setAudioSource(AudioSourceOption.CAMCORDER)
+    }
   }
 
   fun setAudioSource(option: AudioSourceOption) {

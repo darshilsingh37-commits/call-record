@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -32,14 +33,19 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,6 +57,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -64,6 +72,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -102,6 +111,7 @@ fun MainScreen(
   val runtimeState by viewModel.runtimeState.collectAsStateWithLifecycle()
   val autoRecordEnabled by viewModel.autoRecordEnabled.collectAsStateWithLifecycle()
   val allAppsAndPhoneEnabled by viewModel.allAppsAndPhoneEnabled.collectAsStateWithLifecycle()
+  val samsungModeEnabled by viewModel.samsungModeEnabled.collectAsStateWithLifecycle()
   val selectedSource by viewModel.selectedAudioSource.collectAsStateWithLifecycle()
   val customFolderLabel by viewModel.customFolderLabel.collectAsStateWithLifecycle()
   val limitBannerDismissed by viewModel.limitBannerDismissed.collectAsStateWithLifecycle()
@@ -110,10 +120,10 @@ fun MainScreen(
   val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
   val elapsedSeconds by viewModel.elapsedSeconds.collectAsStateWithLifecycle()
 
+  var selectedTab by remember { mutableIntStateOf(0) }
   var setupExpanded by remember(setupStatus.isMinimumReady) {
     mutableStateOf(!setupStatus.isMinimumReady)
   }
-  var settingsExpanded by remember { mutableStateOf(true) }
   var renameTarget by remember { mutableStateOf<RecordingItem?>(null) }
   var deleteTarget by remember { mutableStateOf<RecordingItem?>(null) }
 
@@ -155,31 +165,62 @@ fun MainScreen(
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(stringResource(R.string.app_name), fontWeight = FontWeight.SemiBold)
             Text(
-              "Android 11+ • made by darshil",
+              if (samsungModeEnabled) "Samsung Mode • made by darshil" else "Android 11+ • made by darshil",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         },
-        colors =
-          TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-          ),
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
       )
     },
+    bottomBar = {
+      NavigationBar {
+        NavigationBarItem(
+          selected = selectedTab == 0,
+          onClick = { selectedTab = 0 },
+          icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
+          label = { Text("Home") },
+        )
+        NavigationBarItem(
+          selected = selectedTab == 1,
+          onClick = { selectedTab = 1 },
+          icon = {
+            BadgedBox(
+              badge = {
+                if (recordings.isNotEmpty()) {
+                  Badge { Text("${recordings.size}") }
+                }
+              }
+            ) {
+              Icon(Icons.AutoMirrored.Filled.LibraryBooks, contentDescription = "Recordings")
+            }
+          },
+          label = { Text("Recordings") },
+        )
+        NavigationBarItem(
+          selected = selectedTab == 2,
+          onClick = { selectedTab = 2 },
+          icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+          label = { Text("Settings") },
+        )
+      }
+    },
   ) { innerPadding ->
-    LazyColumn(
-      modifier = Modifier.fillMaxSize().padding(innerPadding),
-      contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      item {
-        StatusHeroCard(
+    when (selectedTab) {
+      0 ->
+        HomeTab(
+          padding = innerPadding,
           runtimeState = runtimeState,
           setupStatus = setupStatus,
           autoRecordEnabled = autoRecordEnabled,
           allAppsAndPhoneEnabled = allAppsAndPhoneEnabled,
+          samsungModeEnabled = samsungModeEnabled,
           elapsedSeconds = elapsedSeconds,
+          limitBannerDismissed = limitBannerDismissed,
+          setupExpanded = setupExpanded,
+          onToggleSetupExpand = { setupExpanded = !setupExpanded },
+          onDismissLimitBanner = { viewModel.dismissLimitBanner() },
           onToggleManualRecord = {
             if (!setupStatus.hasMicPermission) {
               micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -187,20 +228,6 @@ fun MainScreen(
               viewModel.toggleManualRecording()
             }
           },
-        )
-      }
-
-      if (!limitBannerDismissed) {
-        item {
-          HonestyNoticeCard(onDismiss = { viewModel.dismissLimitBanner() })
-        }
-      }
-
-      item {
-        SetupChecklistCard(
-          setupStatus = setupStatus,
-          expanded = setupExpanded,
-          onToggleExpand = { setupExpanded = !setupExpanded },
           onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
           onRequestPhone = { phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE) },
           onRequestNotifications = {
@@ -215,101 +242,44 @@ fun MainScreen(
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
           },
           onRequestBatteryUnrestricted = { openBatteryUnrestrictedSettings(context) },
+          onOpenAppInfo = { openAppInfoSettings(context) },
         )
-      }
 
-      item {
-        SettingsCard(
+      1 ->
+        RecordingsTab(
+          padding = innerPadding,
+          recordings = recordings,
+          playbackState = playbackState,
+          saveFolderLabel = customFolderLabel ?: "Downloads/Call Record",
+          onRefresh = { viewModel.refreshRecordings() },
+          onTogglePlay = { viewModel.togglePlayback(it) },
+          onSeek = { viewModel.seekPlayback(it) },
+          onShare = {
+            val shareIntent = viewModel.createShareIntent(it)
+            context.startActivity(Intent.createChooser(shareIntent, "Share recording"))
+          },
+          onRename = { renameTarget = it },
+          onDelete = { deleteTarget = it },
+        )
+
+      2 ->
+        SettingsTab(
+          padding = innerPadding,
           autoRecordEnabled = autoRecordEnabled,
           allAppsAndPhoneEnabled = allAppsAndPhoneEnabled,
+          samsungModeEnabled = samsungModeEnabled,
           selectedSource = selectedSource,
           saveFolderLabel = customFolderLabel ?: "Downloads/Call Record (Default)",
           hasCustomFolder = customFolderLabel != null,
-          expanded = settingsExpanded,
-          onToggleExpand = { settingsExpanded = !settingsExpanded },
           onAutoRecordChanged = { viewModel.setAutoRecordEnabled(it) },
           onAllAppsChanged = { viewModel.setAllAppsAndPhoneEnabled(it) },
+          onSamsungModeChanged = { viewModel.setSamsungModeEnabled(it) },
           onPickFolder = { folderPickerLauncher.launch(null) },
           onResetFolder = { viewModel.resetSaveFolderToDefault() },
           onSourceSelected = { viewModel.setAudioSource(it) },
+          onOpenAppInfo = { openAppInfoSettings(context) },
+          onRequestBatteryUnrestricted = { openBatteryUnrestrictedSettings(context) },
         )
-      }
-
-      item {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "Saved Recordings (${recordings.size})",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-          )
-          TextButton(onClick = { viewModel.refreshRecordings() }) {
-            Text("Refresh")
-          }
-        }
-      }
-
-      if (recordings.isEmpty()) {
-        item {
-          Card(
-            colors =
-              CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-              ),
-          ) {
-            Column(
-              modifier = Modifier.fillMaxWidth().padding(24.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Default.Mic,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              Text(
-                "No recordings yet",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
-              )
-              Text(
-                "Saved recordings appear in ${customFolderLabel ?: "Downloads/Call Record"}. Tap Start Test Recording to test now.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-              )
-            }
-          }
-        }
-      } else {
-        items(recordings, key = { it.uriString }) { item ->
-          RecordingCard(
-            item = item,
-            playbackState = playbackState,
-            onTogglePlay = { viewModel.togglePlayback(item) },
-            onSeek = { viewModel.seekPlayback(it) },
-            onShare = {
-              val shareIntent = viewModel.createShareIntent(item)
-              context.startActivity(Intent.createChooser(shareIntent, "Share recording"))
-            },
-            onRename = { renameTarget = item },
-            onDelete = { deleteTarget = item },
-          )
-        }
-      }
-
-      item {
-        Text(
-          text = "Call Record • made by darshil",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          textAlign = TextAlign.Center,
-          modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-        )
-      }
     }
   }
 
@@ -340,11 +310,376 @@ fun MainScreen(
         }
       },
       dismissButton = {
-        TextButton(onClick = { deleteTarget = null }) {
-          Text("Cancel")
-        }
+        TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
       },
     )
+  }
+}
+
+@Composable
+private fun HomeTab(
+  padding: PaddingValues,
+  runtimeState: RecorderRuntimeState,
+  setupStatus: SetupStatus,
+  autoRecordEnabled: Boolean,
+  allAppsAndPhoneEnabled: Boolean,
+  samsungModeEnabled: Boolean,
+  elapsedSeconds: Long,
+  limitBannerDismissed: Boolean,
+  setupExpanded: Boolean,
+  onToggleSetupExpand: () -> Unit,
+  onDismissLimitBanner: () -> Unit,
+  onToggleManualRecord: () -> Unit,
+  onRequestMic: () -> Unit,
+  onRequestPhone: () -> Unit,
+  onRequestNotifications: () -> Unit,
+  onOpenNotificationListener: () -> Unit,
+  onOpenAccessibility: () -> Unit,
+  onRequestBatteryUnrestricted: () -> Unit,
+  onOpenAppInfo: () -> Unit,
+) {
+  LazyColumn(
+    modifier = Modifier.fillMaxSize().padding(padding),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    item {
+      StatusHeroCard(
+        runtimeState = runtimeState,
+        setupStatus = setupStatus,
+        autoRecordEnabled = autoRecordEnabled,
+        allAppsAndPhoneEnabled = allAppsAndPhoneEnabled,
+        samsungModeEnabled = samsungModeEnabled,
+        elapsedSeconds = elapsedSeconds,
+        onToggleManualRecord = onToggleManualRecord,
+      )
+    }
+
+    if (!limitBannerDismissed) {
+      item {
+        HonestyNoticeCard(onDismiss = onDismissLimitBanner)
+      }
+    }
+
+    item {
+      SetupChecklistCard(
+        setupStatus = setupStatus,
+        samsungModeEnabled = samsungModeEnabled,
+        expanded = setupExpanded,
+        onToggleExpand = onToggleSetupExpand,
+        onRequestMic = onRequestMic,
+        onRequestPhone = onRequestPhone,
+        onRequestNotifications = onRequestNotifications,
+        onOpenNotificationListener = onOpenNotificationListener,
+        onOpenAccessibility = onOpenAccessibility,
+        onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
+        onOpenAppInfo = onOpenAppInfo,
+      )
+    }
+
+    if (runtimeState.recentEvents.isNotEmpty()) {
+      item {
+        Card(modifier = Modifier.fillMaxWidth()) {
+          Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              "Live Activity Log",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+            )
+            runtimeState.recentEvents.forEach { event ->
+              Text(
+                text = event,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    item {
+      WatermarkFooter()
+    }
+  }
+}
+
+@Composable
+private fun RecordingsTab(
+  padding: PaddingValues,
+  recordings: List<RecordingItem>,
+  playbackState: PlaybackState,
+  saveFolderLabel: String,
+  onRefresh: () -> Unit,
+  onTogglePlay: (RecordingItem) -> Unit,
+  onSeek: (Int) -> Unit,
+  onShare: (RecordingItem) -> Unit,
+  onRename: (RecordingItem) -> Unit,
+  onDelete: (RecordingItem) -> Unit,
+) {
+  LazyColumn(
+    modifier = Modifier.fillMaxSize().padding(padding),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    item {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column {
+          Text(
+            "Saved Recordings (${recordings.size})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            "Folder: $saveFolderLabel",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        TextButton(onClick = onRefresh) { Text("Refresh") }
+      }
+    }
+
+    if (recordings.isEmpty()) {
+      item {
+        Card(
+          colors =
+            CardDefaults.cardColors(
+              containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ),
+        ) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Mic,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text("No recordings yet", style = MaterialTheme.typography.titleSmall)
+            Text(
+              "Completed calls and test recordings are saved to $saveFolderLabel.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              textAlign = TextAlign.Center,
+            )
+          }
+        }
+      }
+    } else {
+      items(recordings, key = { it.uriString }) { item ->
+        RecordingCard(
+          item = item,
+          playbackState = playbackState,
+          onTogglePlay = { onTogglePlay(item) },
+          onSeek = onSeek,
+          onShare = { onShare(item) },
+          onRename = { onRename(item) },
+          onDelete = { onDelete(item) },
+        )
+      }
+    }
+
+    item { WatermarkFooter() }
+  }
+}
+
+@Composable
+private fun SettingsTab(
+  padding: PaddingValues,
+  autoRecordEnabled: Boolean,
+  allAppsAndPhoneEnabled: Boolean,
+  samsungModeEnabled: Boolean,
+  selectedSource: AudioSourceOption,
+  saveFolderLabel: String,
+  hasCustomFolder: Boolean,
+  onAutoRecordChanged: (Boolean) -> Unit,
+  onAllAppsChanged: (Boolean) -> Unit,
+  onSamsungModeChanged: (Boolean) -> Unit,
+  onPickFolder: () -> Unit,
+  onResetFolder: () -> Unit,
+  onSourceSelected: (AudioSourceOption) -> Unit,
+  onOpenAppInfo: () -> Unit,
+  onRequestBatteryUnrestricted: () -> Unit,
+) {
+  LazyColumn(
+    modifier = Modifier.fillMaxSize().padding(padding),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    item {
+      Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text(
+            "Call Detection",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text("Auto-Record Calls", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+              Text(
+                "Starts automatically when a call connects",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(checked = autoRecordEnabled, onCheckedChange = onAutoRecordChanged)
+          }
+
+          HorizontalDivider()
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                "All Phones & All Apps Mode",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+              )
+              Text(
+                if (allAppsAndPhoneEnabled) {
+                  "Cellular Phone + WhatsApp, Discord, Telegram, Zoom, Meet"
+                } else {
+                  "WhatsApp & WA Business only"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(checked = allAppsAndPhoneEnabled, onCheckedChange = onAllAppsChanged)
+          }
+        }
+      }
+    }
+
+    item {
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors =
+          CardDefaults.cardColors(
+            containerColor =
+              if (samsungModeEnabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+              else MaterialTheme.colorScheme.surface,
+          ),
+      ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              modifier = Modifier.weight(1f),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(20.dp))
+              Column {
+                Text(
+                  "Samsung One UI Mode",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                  "Optimized for Galaxy S23/One UI: dual-mic Camcorder profile & One UI triggers.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            Switch(checked = samsungModeEnabled, onCheckedChange = onSamsungModeChanged)
+          }
+
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onOpenAppInfo) {
+              Text("Allow Restricted Settings")
+            }
+            OutlinedButton(onClick = onRequestBatteryUnrestricted) {
+              Text("Unrestricted Battery")
+            }
+          }
+        }
+      }
+    }
+
+    item {
+      Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            "Save Recordings Folder",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = saveFolderLabel,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onPickFolder) {
+              Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Choose Folder")
+            }
+            if (hasCustomFolder) {
+              TextButton(onClick = onResetFolder) { Text("Use Downloads/Call Record") }
+            }
+          }
+        }
+      }
+    }
+
+    item {
+      Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            "Microphone Source Profile",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+          )
+          AudioSourceOption.entries.forEach { option ->
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              RadioButton(
+                selected = selectedSource == option,
+                onClick = { onSourceSelected(option) },
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(option.label, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                  option.subtitle,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+
+    item { WatermarkFooter() }
   }
 }
 
@@ -354,6 +689,7 @@ private fun StatusHeroCard(
   setupStatus: SetupStatus,
   autoRecordEnabled: Boolean,
   allAppsAndPhoneEnabled: Boolean,
+  samsungModeEnabled: Boolean,
   elapsedSeconds: Long,
   onToggleManualRecord: () -> Unit,
 ) {
@@ -375,6 +711,7 @@ private fun StatusHeroCard(
       Column {
         val scopeName =
           if (allAppsAndPhoneEnabled) "All Phone & VoIP Calls" else "WhatsApp Calls Only"
+        val modeSuffix = if (samsungModeEnabled) " • Samsung Mode" else ""
         val headline =
           when {
             runtimeState.isRecording -> "Recording: ${runtimeState.callerLabel}"
@@ -392,15 +729,12 @@ private fun StatusHeroCard(
             runtimeState.isRecording ->
               "${formatElapsed(elapsedSeconds)} • ${runtimeState.activeSourceLabel}"
             !setupStatus.isMinimumReady ->
-              "Grant Mic, Notifications, and Call Detector access below."
+              "Complete the checklist below (enable Accessibility for hands-free Android 14+ start)."
             autoRecordEnabled ->
-              "Autostarts after reboot. Quick Panel tile \"Call Record\" is also available."
-            else -> "Use Start Test Recording or re-enable Auto-Record below."
+              "Ready in background$modeSuffix. Quick Panel tile \"Call Record\" also available."
+            else -> "Use Start Test Recording or re-enable Auto-Record in Settings."
           }
-        Text(
-          text = subline,
-          style = MaterialTheme.typography.bodySmall,
-        )
+        Text(text = subline, style = MaterialTheme.typography.bodySmall)
       }
 
       if (runtimeState.isRecording) {
@@ -423,7 +757,7 @@ private fun StatusHeroCard(
                 if (runtimeState.isSpeakerphoneActive) {
                   "Speakerphone ON — capturing room + mic"
                 } else {
-                  "Speakerphone OFF — enable Speakerphone for two-way audio"
+                  "Speakerphone OFF — turn on Speakerphone for two-way audio"
                 },
               style = MaterialTheme.typography.labelMedium,
             )
@@ -439,30 +773,28 @@ private fun StatusHeroCard(
         )
       }
 
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (runtimeState.isRecording) {
-          Button(
-            onClick = onToggleManualRecord,
-            colors =
-              ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.error,
-                contentColor = MaterialTheme.colorScheme.onError,
-              ),
-          ) {
-            Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Stop Recording")
-          }
-        } else {
-          FilledTonalButton(onClick = onToggleManualRecord) {
-            Icon(
-              Icons.Default.FiberManualRecord,
-              contentDescription = null,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("Start Test Recording")
-          }
+      if (runtimeState.isRecording) {
+        Button(
+          onClick = onToggleManualRecord,
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.error,
+              contentColor = MaterialTheme.colorScheme.onError,
+            ),
+        ) {
+          Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Stop Recording")
+        }
+      } else {
+        FilledTonalButton(onClick = onToggleManualRecord) {
+          Icon(
+            Icons.Default.FiberManualRecord,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(Modifier.width(6.dp))
+          Text("Start Test Recording")
         }
       }
     }
@@ -487,21 +819,19 @@ private fun HonestyNoticeCard(onDismiss: () -> Unit) {
       ) {
         Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
         Text(
-          "Android 11+ Recording Note",
+          "One UI / Android 11+ Quick Tip",
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.SemiBold,
         )
       }
       Text(
-        "Unrooted Android blocks third-party apps from tapping internal VoIP downlink streams directly. " +
-          "Your mic records on any phone (Android 11+), and switching to Speakerphone captures both sides. " +
-          "On Android 14+, if background mic start is restricted, tap the heads-up notification or Quick Panel tile.",
+        "1) On Samsung One UI, open App Info → ⋮ → Allow restricted settings before turning on Call Detector / Accessibility.\n" +
+          "2) Enable Accessibility Helper for automatic hands-free start on Android 14+.\n" +
+          "3) Unrooted Android blocks tapping internal VoIP streams — switch calls to Speakerphone for two-way audio.",
         style = MaterialTheme.typography.bodySmall,
       )
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        TextButton(onClick = onDismiss) {
-          Text("Got it")
-        }
+        TextButton(onClick = onDismiss) { Text("Got it") }
       }
     }
   }
@@ -510,6 +840,7 @@ private fun HonestyNoticeCard(onDismiss: () -> Unit) {
 @Composable
 private fun SetupChecklistCard(
   setupStatus: SetupStatus,
+  samsungModeEnabled: Boolean,
   expanded: Boolean,
   onToggleExpand: () -> Unit,
   onRequestMic: () -> Unit,
@@ -518,6 +849,7 @@ private fun SetupChecklistCard(
   onOpenNotificationListener: () -> Unit,
   onOpenAccessibility: () -> Unit,
   onRequestBatteryUnrestricted: () -> Unit,
+  onOpenAppInfo: () -> Unit,
 ) {
   Card(modifier = Modifier.fillMaxWidth()) {
     Column(modifier = Modifier.padding(14.dp)) {
@@ -528,12 +860,12 @@ private fun SetupChecklistCard(
       ) {
         Column {
           Text(
-            "System Permissions & Setup (${setupStatus.completedCount}/6)",
+            "Permissions & Setup (${setupStatus.completedCount}/6)",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
           )
           Text(
-            if (setupStatus.isMinimumReady) "Core setup complete" else "Required for auto-detection",
+            if (setupStatus.isMinimumReady) "Core permissions granted" else "Tap items below to complete setup",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -551,6 +883,14 @@ private fun SetupChecklistCard(
           modifier = Modifier.padding(top = 8.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          if (samsungModeEnabled && (!setupStatus.hasNotificationListener || !setupStatus.hasAccessibilityHelper)) {
+            OutlinedButton(
+              onClick = onOpenAppInfo,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text("Step 0 (Samsung): App Info → ⋮ → Allow restricted settings")
+            }
+          }
           SetupRow(
             title = "1. Microphone Permission",
             subtitle = "Required to capture call audio.",
@@ -567,28 +907,28 @@ private fun SetupChecklistCard(
           )
           SetupRow(
             title = "3. Notifications Permission",
-            subtitle = "Shows recording indicator & Android 14+ tap trigger.",
+            subtitle = "Shows recording status & fallback tap trigger.",
             done = setupStatus.hasNotificationPermission,
             actionLabel = "Allow",
             onAction = onRequestNotifications,
           )
           SetupRow(
             title = "4. Notification Access (Call Detector)",
-            subtitle = "Detects WhatsApp, Telegram, Discord, Zoom, Meet calls.",
+            subtitle = "Detects WhatsApp, Discord, Telegram, Zoom, Meet calls.",
             done = setupStatus.hasNotificationListener,
             actionLabel = "Enable",
             onAction = onOpenNotificationListener,
           )
           SetupRow(
-            title = "5. Accessibility Helper (Recommended)",
-            subtitle = "Improves call detection reliability on One UI & OEM skins.",
+            title = "5. Accessibility Helper (Hands-free Android 14+)",
+            subtitle = "Allows automatic start when a call screen opens.",
             done = setupStatus.hasAccessibilityHelper,
             actionLabel = "Open",
             onAction = onOpenAccessibility,
           )
           SetupRow(
             title = "6. Unrestricted Battery",
-            subtitle = "Prevents OS task killers from stopping background detection.",
+            subtitle = "Prevents One UI Sleeping Apps from killing detection.",
             done = setupStatus.isIgnoringBatteryOptimizations,
             actionLabel = "Allow",
             onAction = onRequestBatteryUnrestricted,
@@ -633,142 +973,6 @@ private fun SetupRow(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
       ) {
         Text(actionLabel)
-      }
-    }
-  }
-}
-
-@Composable
-private fun SettingsCard(
-  autoRecordEnabled: Boolean,
-  allAppsAndPhoneEnabled: Boolean,
-  selectedSource: AudioSourceOption,
-  saveFolderLabel: String,
-  hasCustomFolder: Boolean,
-  expanded: Boolean,
-  onToggleExpand: () -> Unit,
-  onAutoRecordChanged: (Boolean) -> Unit,
-  onAllAppsChanged: (Boolean) -> Unit,
-  onPickFolder: () -> Unit,
-  onResetFolder: () -> Unit,
-  onSourceSelected: (AudioSourceOption) -> Unit,
-) {
-  Card(modifier = Modifier.fillMaxWidth()) {
-    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            "Auto-Record Calls",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-          )
-          Text(
-            "Starts automatically when a call connects",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        Switch(checked = autoRecordEnabled, onCheckedChange = onAutoRecordChanged)
-        IconButton(onClick = onToggleExpand) {
-          Icon(
-            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-            contentDescription = "Recording settings",
-          )
-        }
-      }
-
-      AnimatedVisibility(visible = expanded) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          HorizontalDivider()
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                "All Phones & All Apps Mode",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-              )
-              Text(
-                if (allAppsAndPhoneEnabled) {
-                  "Cellular Phone + WhatsApp, Discord, Telegram, Zoom, Meet"
-                } else {
-                  "WhatsApp & WA Business only"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Switch(checked = allAppsAndPhoneEnabled, onCheckedChange = onAllAppsChanged)
-          }
-
-          HorizontalDivider()
-
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-              "Save Recordings Folder",
-              style = MaterialTheme.typography.bodyMedium,
-              fontWeight = FontWeight.Medium,
-            )
-            Text(
-              text = saveFolderLabel,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.primary,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              OutlinedButton(onClick = onPickFolder) {
-                Icon(
-                  Icons.Default.FolderOpen,
-                  contentDescription = null,
-                  modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("Choose Folder")
-              }
-              if (hasCustomFolder) {
-                TextButton(onClick = onResetFolder) {
-                  Text("Use Downloads/Call Record")
-                }
-              }
-            }
-          }
-
-          HorizontalDivider()
-
-          Text(
-            "Microphone Source Profile",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
-          )
-          AudioSourceOption.entries.forEach { option ->
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              RadioButton(
-                selected = selectedSource == option,
-                onClick = { onSourceSelected(option) },
-              )
-              Column(modifier = Modifier.weight(1f)) {
-                Text(option.label, style = MaterialTheme.typography.bodyMedium)
-                Text(
-                  option.subtitle,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-            }
-          }
-        }
       }
     }
   }
@@ -888,6 +1092,17 @@ private fun RenameRecordingDialog(
   )
 }
 
+@Composable
+private fun WatermarkFooter() {
+  Text(
+    text = "Call Record • made by darshil",
+    style = MaterialTheme.typography.labelSmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    textAlign = TextAlign.Center,
+    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+  )
+}
+
 @SuppressLint("BatteryLife")
 private fun openBatteryUnrestrictedSettings(context: Context) {
   val directIntent =
@@ -900,6 +1115,14 @@ private fun openBatteryUnrestrictedSettings(context: Context) {
         context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
       }
     }
+}
+
+private fun openAppInfoSettings(context: Context) {
+  val intent =
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+      data = Uri.parse("package:${context.packageName}")
+    }
+  runCatching { context.startActivity(intent) }
 }
 
 private fun formatElapsed(seconds: Long): String {

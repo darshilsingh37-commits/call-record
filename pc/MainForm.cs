@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 
 namespace CallRecordPC;
 
@@ -9,21 +10,25 @@ public sealed class MainForm : Form
     private readonly DualCallRecorder _recorder;
     private readonly NotifyIcon _trayIcon;
     private readonly System.Windows.Forms.Timer _pollTimer;
+    private readonly EventWaitHandle _showEvent;
 
-    private Label _statusLabel = null!;
+    private Label _statusBadge = null!;
+    private Label _statusDetail = null!;
     private Label _folderLabel = null!;
+    private Label _diagLabel = null!;
     private Button _recordButton = null!;
     private CheckBox _autoRecordCheck = null!;
     private CheckBox _allAppsCheck = null!;
     private CheckBox _autostartCheck = null!;
-    private ListBox _recordingsList = null!;
+    private ListView _recordingsView = null!;
 
     private bool _allowExit;
     private bool _manualSession;
     private int _micIdleTicks;
 
-    public MainForm(bool startMinimized)
+    public MainForm(bool startMinimized, EventWaitHandle showEvent)
     {
+        _showEvent = showEvent;
         _settings = AppSettings.Load();
         StartupManager.Apply(_settings.AutostartEnabled);
         Directory.CreateDirectory(_settings.SaveFolder);
@@ -32,25 +37,27 @@ public sealed class MainForm : Form
         _recorder.RecordingSaved += path => BeginInvoke(() =>
         {
             RefreshRecordings();
+            _diagLabel.Text = $"Saved: {Path.GetFileName(path)}";
             _trayIcon?.ShowBalloonTip(2500, "Call Record • made by darshil", $"Saved: {Path.GetFileName(path)}", ToolTipIcon.Info);
         });
         _recorder.RecordingError += err => BeginInvoke(() =>
         {
-            _statusLabel.Text = err;
+            _diagLabel.Text = err;
         });
 
-        Text = "Call Record PC • made by darshil";
-        Size = new Size(600, 640);
-        MinimumSize = new Size(520, 540);
+        Text = "Call Record • made by darshil";
+        Size = new Size(680, 680);
+        MinimumSize = new Size(580, 560);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(20, 22, 26);
-        ForeColor = Color.FromArgb(240, 242, 246);
-        Font = new Font("Segoe UI", 10F);
+        BackColor = Color.FromArgb(15, 17, 21);
+        ForeColor = Color.FromArgb(241, 245, 249);
+        Font = new Font("Segoe UI", 9.5F);
+        Icon = CreateMicIcon(Color.FromArgb(56, 189, 248));
 
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(16),
+            Padding = new Padding(20),
             RowCount = 6,
             ColumnCount = 1,
         };
@@ -61,58 +68,85 @@ public sealed class MainForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var headerLabel = new Label
+        // 1. Header
+        var headerPanel = new Panel { Dock = DockStyle.Top, Height = 52, Margin = new Padding(0, 0, 0, 12) };
+        var titleLbl = new Label
         {
-            Text = "Call Record PC (Discord, WhatsApp, Zoom, Meet, Telegram)",
-            Font = new Font("Segoe UI Semibold", 13F),
+            Text = "Call Record",
+            Font = new Font("Segoe UI Semibold", 17F),
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 8),
+            Location = new Point(0, 0),
         };
+        var subTitleLbl = new Label
+        {
+            Text = "Windows Dual-Audio Call Recorder (Discord, WhatsApp, Zoom, Meet, Telegram)  •  made by darshil",
+            Font = new Font("Segoe UI", 9F),
+            ForeColor = Color.FromArgb(148, 163, 184),
+            AutoSize = true,
+            Location = new Point(2, 30),
+        };
+        headerPanel.Controls.Add(titleLbl);
+        headerPanel.Controls.Add(subTitleLbl);
 
-        var statusPanel = new Panel
+        // 2. Hero Status Card
+        var statusCard = new Panel
         {
-            BackColor = Color.FromArgb(30, 34, 42),
             Dock = DockStyle.Top,
-            Height = 96,
-            Padding = new Padding(12),
-            Margin = new Padding(0, 0, 0, 10),
+            Height = 92,
+            BackColor = Color.FromArgb(24, 28, 36),
+            Padding = new Padding(16),
+            Margin = new Padding(0, 0, 0, 12),
         };
-        _statusLabel = new Label
+        _statusBadge = new Label
         {
-            Text = "Armed in background (System + Mic capture ready)",
-            AutoSize = false,
-            Dock = DockStyle.Top,
-            Height = 36,
-            Font = new Font("Segoe UI Semibold", 10.5F),
+            Text = "ARMED IN BACKGROUND",
+            Font = new Font("Segoe UI Semibold", 11F),
+            ForeColor = Color.FromArgb(74, 222, 128),
+            AutoSize = true,
+            Location = new Point(16, 14),
+        };
+        _statusDetail = new Label
+        {
+            Text = "System + Mic capture ready. Waiting for active call...",
+            Font = new Font("Segoe UI", 9.5F),
+            ForeColor = Color.FromArgb(203, 213, 225),
+            AutoSize = true,
+            Location = new Point(16, 42),
         };
         _recordButton = new Button
         {
-            Text = "Start Manual Recording",
-            Height = 34,
-            Width = 200,
-            Dock = DockStyle.Bottom,
+            Text = "Start Recording",
+            Size = new Size(160, 40),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(statusCard.Width - 178, 25),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(0, 120, 212),
+            BackColor = Color.FromArgb(37, 99, 235),
             ForeColor = Color.White,
+            Font = new Font("Segoe UI Semibold", 9.5F),
+            Cursor = Cursors.Hand,
         };
         _recordButton.FlatAppearance.BorderSize = 0;
         _recordButton.Click += (_, _) => ToggleManualRecording();
-        statusPanel.Controls.Add(_recordButton);
-        statusPanel.Controls.Add(_statusLabel);
+        statusCard.Controls.Add(_statusBadge);
+        statusCard.Controls.Add(_statusDetail);
+        statusCard.Controls.Add(_recordButton);
 
-        var optionsPanel = new FlowLayoutPanel
+        // 3. Settings Card
+        var settingsCard = new Panel
         {
             Dock = DockStyle.Top,
-            AutoSize = true,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            Margin = new Padding(0, 0, 0, 8),
+            Height = 148,
+            BackColor = Color.FromArgb(24, 28, 36),
+            Padding = new Padding(16),
+            Margin = new Padding(0, 0, 0, 12),
         };
         _autoRecordCheck = new CheckBox
         {
-            Text = "Auto-record in background when any call app uses the microphone",
+            Text = "Auto-record when any call app uses the microphone",
             Checked = _settings.AutoRecordEnabled,
             AutoSize = true,
+            Location = new Point(16, 12),
+            ForeColor = Color.FromArgb(226, 232, 240),
         };
         _autoRecordCheck.CheckedChanged += (_, _) =>
         {
@@ -125,6 +159,8 @@ public sealed class MainForm : Form
             Text = "All Apps Mode (Discord, WhatsApp, Zoom, Meet, Telegram) — uncheck for WhatsApp only",
             Checked = _settings.AllAppsEnabled,
             AutoSize = true,
+            Location = new Point(16, 38),
+            ForeColor = Color.FromArgb(226, 232, 240),
         };
         _allAppsCheck.CheckedChanged += (_, _) =>
         {
@@ -137,6 +173,8 @@ public sealed class MainForm : Form
             Text = "Start automatically in background when Windows boots",
             Checked = _settings.AutostartEnabled,
             AutoSize = true,
+            Location = new Point(16, 64),
+            ForeColor = Color.FromArgb(226, 232, 240),
         };
         _autostartCheck.CheckedChanged += (_, _) =>
         {
@@ -145,98 +183,91 @@ public sealed class MainForm : Form
             StartupManager.Apply(_settings.AutostartEnabled);
         };
 
-        optionsPanel.Controls.Add(_autoRecordCheck);
-        optionsPanel.Controls.Add(_allAppsCheck);
-        optionsPanel.Controls.Add(_autostartCheck);
-
-        var folderPanel = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            Margin = new Padding(0, 0, 0, 10),
-        };
         _folderLabel = new Label
         {
-            Text = $"Save Folder: {_settings.SaveFolder}",
+            Text = $"Save folder: {_settings.SaveFolder}",
             AutoSize = true,
-            MaximumSize = new Size(340, 0),
-            Margin = new Padding(0, 6, 8, 0),
-            ForeColor = Color.FromArgb(145, 200, 255),
+            MaximumSize = new Size(410, 22),
+            AutoEllipsis = true,
+            Location = new Point(16, 102),
+            ForeColor = Color.FromArgb(96, 165, 250),
         };
-        var chooseFolderBtn = new Button
-        {
-            Text = "Choose Folder",
-            AutoSize = true,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(45, 50, 60),
-            ForeColor = Color.White,
-        };
+        var chooseFolderBtn = CreateSecondaryButton("Choose Folder", 112);
+        chooseFolderBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        chooseFolderBtn.Location = new Point(settingsCard.Width - 236, 96);
         chooseFolderBtn.Click += (_, _) => ChooseFolder();
-        var openFolderBtn = new Button
-        {
-            Text = "Open Folder",
-            AutoSize = true,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(45, 50, 60),
-            ForeColor = Color.White,
-        };
+
+        var openFolderBtn = CreateSecondaryButton("Open", 92);
+        openFolderBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        openFolderBtn.Location = new Point(settingsCard.Width - 114, 96);
         openFolderBtn.Click += (_, _) => OpenSaveFolder();
-        folderPanel.Controls.Add(_folderLabel);
-        folderPanel.Controls.Add(chooseFolderBtn);
-        folderPanel.Controls.Add(openFolderBtn);
 
-        _recordingsList = new ListBox
+        settingsCard.Controls.Add(_autoRecordCheck);
+        settingsCard.Controls.Add(_allAppsCheck);
+        settingsCard.Controls.Add(_autostartCheck);
+        settingsCard.Controls.Add(_folderLabel);
+        settingsCard.Controls.Add(chooseFolderBtn);
+        settingsCard.Controls.Add(openFolderBtn);
+
+        // 4. Section Header
+        var listHeader = new Panel { Dock = DockStyle.Top, Height = 28, Margin = new Padding(0, 0, 0, 6) };
+        listHeader.Controls.Add(new Label
+        {
+            Text = "Saved Recordings",
+            Font = new Font("Segoe UI Semibold", 11F),
+            AutoSize = true,
+            Location = new Point(0, 3),
+        });
+        var refreshBtn = CreateSecondaryButton("Refresh", 84);
+        refreshBtn.Height = 26;
+        refreshBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        refreshBtn.Location = new Point(listHeader.Width - 86, 0);
+        refreshBtn.Click += (_, _) => RefreshRecordings();
+        listHeader.Controls.Add(refreshBtn);
+
+        // 5. Recordings ListView
+        _recordingsView = new ListView
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(26, 29, 36),
-            ForeColor = Color.White,
+            View = View.Details,
+            FullRowSelect = true,
+            GridLines = false,
+            BackColor = Color.FromArgb(20, 24, 31),
+            ForeColor = Color.FromArgb(241, 245, 249),
             BorderStyle = BorderStyle.FixedSingle,
-            IntegralHeight = false,
         };
-        _recordingsList.DoubleClick += (_, _) => PlaySelectedRecording();
+        _recordingsView.Columns.Add("Recording", 340);
+        _recordingsView.Columns.Add("Date", 140);
+        _recordingsView.Columns.Add("Size", 90);
+        _recordingsView.DoubleClick += (_, _) => PlaySelectedRecording();
 
-        var footerPanel = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            Padding = new Padding(0, 8, 0, 0),
-        };
-        var playBtn = new Button
-        {
-            Text = "Play Selected",
-            AutoSize = true,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(45, 50, 60),
-            ForeColor = Color.White,
-        };
+        // 6. Footer + Actions + Watermark
+        var footerPanel = new Panel { Dock = DockStyle.Fill, Height = 44, Padding = new Padding(0, 10, 0, 0) };
+        var playBtn = CreateSecondaryButton("Play", 86);
+        playBtn.Location = new Point(0, 10);
         playBtn.Click += (_, _) => PlaySelectedRecording();
-        var deleteBtn = new Button
-        {
-            Text = "Delete Selected",
-            AutoSize = true,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(130, 40, 40),
-            ForeColor = Color.White,
-        };
+
+        var deleteBtn = CreateSecondaryButton("Delete", 86);
+        deleteBtn.BackColor = Color.FromArgb(127, 29, 29);
+        deleteBtn.Location = new Point(96, 10);
         deleteBtn.Click += (_, _) => DeleteSelectedRecording();
-        var watermarkLabel = new Label
+
+        _diagLabel = new Label
         {
-            Text = "made by darshil",
+            Text = "Ready • made by darshil",
             AutoSize = true,
-            ForeColor = Color.FromArgb(150, 156, 168),
-            Margin = new Padding(16, 6, 0, 0),
+            ForeColor = Color.FromArgb(148, 163, 184),
+            Location = new Point(196, 17),
         };
         footerPanel.Controls.Add(playBtn);
         footerPanel.Controls.Add(deleteBtn);
-        footerPanel.Controls.Add(watermarkLabel);
+        footerPanel.Controls.Add(_diagLabel);
 
-        root.Controls.Add(headerLabel, 0, 0);
-        root.Controls.Add(statusPanel, 0, 1);
-        root.Controls.Add(optionsPanel, 0, 2);
-        root.Controls.Add(folderPanel, 0, 3);
-        root.Controls.Add(_recordingsList, 0, 4);
+        root.Controls.Add(headerPanel, 0, 0);
+        root.Controls.Add(statusCard, 0, 1);
+        root.Controls.Add(settingsCard, 0, 2);
+        root.Controls.Add(listHeader, 0, 3);
+        root.Controls.Add(_recordingsView, 0, 4);
         root.Controls.Add(footerPanel, 0, 5);
         Controls.Add(root);
 
@@ -245,20 +276,19 @@ public sealed class MainForm : Form
         trayMenu.Items.Add("Start / Stop Recording", null, (_, _) => ToggleManualRecording());
         trayMenu.Items.Add("Open Recordings Folder", null, (_, _) => OpenSaveFolder());
         trayMenu.Items.Add(new ToolStripSeparator());
-        var watermarkMenuItem = new ToolStripMenuItem("made by darshil") { Enabled = false };
-        trayMenu.Items.Add(watermarkMenuItem);
+        trayMenu.Items.Add(new ToolStripMenuItem("made by darshil") { Enabled = false });
         trayMenu.Items.Add("Exit", null, (_, _) =>
         {
             _allowExit = true;
             _recorder.Stop();
-            _trayIcon.Visible = false;
+            _trayIcon!.Visible = false;
             Application.Exit();
         });
 
         _trayIcon = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
-            Text = "Call Record PC • made by darshil",
+            Icon = Icon,
+            Text = "Call Record • made by darshil",
             ContextMenuStrip = trayMenu,
             Visible = true,
         };
@@ -268,14 +298,62 @@ public sealed class MainForm : Form
         _pollTimer.Tick += (_, _) => PollCallState();
         _pollTimer.Start();
 
+        // Listen for second-instance launch signal so clicking the EXE brings it to front.
+        Task.Run(() =>
+        {
+            while (!_allowExit)
+            {
+                if (_showEvent.WaitOne(500) && !_allowExit)
+                {
+                    try { BeginInvoke(ShowFromTray); } catch { break; }
+                }
+            }
+        });
+
         RefreshRecordings();
 
         if (startMinimized)
         {
             WindowState = FormWindowState.Minimized;
             ShowInTaskbar = false;
-            Load += (_, _) => Hide();
+            Load += (_, _) =>
+            {
+                Hide();
+                _trayIcon.ShowBalloonTip(2000, "Call Record • made by darshil", "Running in background tray.", ToolTipIcon.Info);
+            };
         }
+    }
+
+    private static Button CreateSecondaryButton(string text, int width)
+    {
+        var btn = new Button
+        {
+            Text = text,
+            Size = new Size(width, 32),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(41, 48, 61),
+            ForeColor = Color.White,
+            Cursor = Cursors.Hand,
+        };
+        btn.FlatAppearance.BorderSize = 0;
+        return btn;
+    }
+
+    private static Icon CreateMicIcon(Color accent)
+    {
+        using var bmp = new Bitmap(32, 32);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+        using var bgBrush = new SolidBrush(Color.FromArgb(24, 28, 36));
+        g.FillEllipse(bgBrush, 1, 1, 30, 30);
+        using var pen = new Pen(accent, 2.5f);
+        using var fill = new SolidBrush(accent);
+        g.FillRoundedRectangle(fill, 12, 6, 8, 12, 4);
+        g.DrawArc(pen, 9, 10, 14, 11, 0, 180);
+        g.DrawLine(pen, 16, 21, 16, 26);
+        g.DrawLine(pen, 12, 26, 20, 26);
+        return Icon.FromHandle(bmp.GetHicon());
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -287,6 +365,7 @@ public sealed class MainForm : Form
             ShowInTaskbar = false;
             return;
         }
+        _allowExit = true;
         _pollTimer.Stop();
         _recorder.Dispose();
         _trayIcon.Dispose();
@@ -298,9 +377,11 @@ public sealed class MainForm : Form
         if (_recorder.IsRecording)
         {
             var elapsed = DateTime.UtcNow - _recorder.StartedAtUtc;
-            _statusLabel.Text = $"RECORDING ({_recorder.ActiveAppLabel}) — {elapsed:mm\\:ss}";
+            _statusBadge.Text = $"RECORDING  •  {elapsed:mm\\:ss}";
+            _statusBadge.ForeColor = Color.FromArgb(248, 113, 113);
+            _statusDetail.Text = $"Capturing {_recorder.ActiveAppLabel} (Speaker + Mic) → {Path.GetFileName(_settings.SaveFolder)}";
             _recordButton.Text = "Stop Recording";
-            _recordButton.BackColor = Color.FromArgb(185, 45, 45);
+            _recordButton.BackColor = Color.FromArgb(220, 38, 38);
 
             if (!_manualSession)
             {
@@ -321,22 +402,29 @@ public sealed class MainForm : Form
             return;
         }
 
-        _recordButton.Text = "Start Manual Recording";
-        _recordButton.BackColor = Color.FromArgb(0, 120, 212);
+        _recordButton.Text = "Start Recording";
+        _recordButton.BackColor = Color.FromArgb(37, 99, 235);
         var modeText = _settings.AllAppsEnabled ? "All Apps" : "WhatsApp Only";
-        _statusLabel.Text = _settings.AutoRecordEnabled
-            ? $"Armed in background ({modeText}) — waiting for call"
-            : "Auto-record paused (use Start Manual Recording)";
-
         if (_settings.AutoRecordEnabled)
         {
+            _statusBadge.Text = $"ARMED ({modeText.ToUpperInvariant()})";
+            _statusBadge.ForeColor = Color.FromArgb(74, 222, 128);
+            _statusDetail.Text = "Listening for Discord, WhatsApp, Zoom, Meet, or Telegram calls...";
+
             var activeCall = CallAppMonitor.DetectActiveCallApp(_settings.AllAppsEnabled);
             if (activeCall != null)
             {
                 _manualSession = false;
                 _micIdleTicks = 0;
+                _diagLabel.Text = $"Detected: {activeCall.AppName}";
                 _recorder.Start(activeCall.AppName, _settings.SaveFolder);
             }
+        }
+        else
+        {
+            _statusBadge.Text = "AUTO-RECORD PAUSED";
+            _statusBadge.ForeColor = Color.FromArgb(250, 204, 21);
+            _statusDetail.Text = "Enable Auto-Record or click Start Recording to capture manually.";
         }
     }
 
@@ -365,7 +453,7 @@ public sealed class MainForm : Form
         {
             _settings.SaveFolder = dialog.SelectedPath;
             _settings.Save();
-            _folderLabel.Text = $"Save Folder: {_settings.SaveFolder}";
+            _folderLabel.Text = $"Save folder: {_settings.SaveFolder}";
             RefreshRecordings();
         }
     }
@@ -378,7 +466,7 @@ public sealed class MainForm : Form
 
     private void RefreshRecordings()
     {
-        _recordingsList.Items.Clear();
+        _recordingsView.Items.Clear();
         if (!Directory.Exists(_settings.SaveFolder)) return;
 
         var files = Directory.EnumerateFiles(_settings.SaveFolder)
@@ -389,15 +477,17 @@ public sealed class MainForm : Form
 
         foreach (var fi in files)
         {
-            _recordingsList.Items.Add(fi.Name);
+            var item = new ListViewItem(fi.Name) { Tag = fi.FullName };
+            item.SubItems.Add(fi.LastWriteTime.ToString("MMM dd, HH:mm"));
+            item.SubItems.Add($"{Math.Max(1, fi.Length / 1024)} KB");
+            _recordingsView.Items.Add(item);
         }
     }
 
     private void PlaySelectedRecording()
     {
-        if (_recordingsList.SelectedItem is not string name) return;
-        var path = Path.Combine(_settings.SaveFolder, name);
-        if (File.Exists(path))
+        if (_recordingsView.SelectedItems.Count == 0) return;
+        if (_recordingsView.SelectedItems[0].Tag is string path && File.Exists(path))
         {
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
@@ -405,9 +495,9 @@ public sealed class MainForm : Form
 
     private void DeleteSelectedRecording()
     {
-        if (_recordingsList.SelectedItem is not string name) return;
-        var path = Path.Combine(_settings.SaveFolder, name);
-        if (!File.Exists(path)) return;
+        if (_recordingsView.SelectedItems.Count == 0) return;
+        if (_recordingsView.SelectedItems[0].Tag is not string path || !File.Exists(path)) return;
+        var name = Path.GetFileName(path);
         if (MessageBox.Show(this, $"Delete {name}?", "Confirm Delete", MessageBoxButtons.YesNo) == DialogResult.Yes)
         {
             File.Delete(path);
@@ -421,5 +511,20 @@ public sealed class MainForm : Form
         ShowInTaskbar = true;
         WindowState = FormWindowState.Normal;
         Activate();
+    }
+}
+
+internal static class GraphicsExtensions
+{
+    public static void FillRoundedRectangle(this Graphics g, Brush brush, int x, int y, int w, int h, int r)
+    {
+        using var path = new GraphicsPath();
+        int d = r * 2;
+        path.AddArc(x, y, d, d, 180, 90);
+        path.AddArc(x + w - d, y, d, d, 270, 90);
+        path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        path.AddArc(x, y + h - d, d, d, 90, 90);
+        path.CloseFigure();
+        g.FillPath(brush, path);
     }
 }

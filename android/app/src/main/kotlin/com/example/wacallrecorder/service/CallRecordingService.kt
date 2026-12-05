@@ -21,9 +21,9 @@ import com.example.wacallrecorder.R
 import com.example.wacallrecorder.audio.AudioRoutingHelper
 import com.example.wacallrecorder.data.AppPreferences
 import com.example.wacallrecorder.data.RecorderStateHolder
-import com.example.wacallrecorder.data.RecordingOutputHandle
 import com.example.wacallrecorder.data.RecordingRepository
 import com.example.wacallrecorder.model.AudioSourceOption
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,7 +38,8 @@ class CallRecordingService : Service() {
   private var monitorJob: Job? = null
 
   private var mediaRecorder: MediaRecorder? = null
-  private var currentOutputHandle: RecordingOutputHandle? = null
+  private var currentTempFile: File? = null
+  private var currentCallerLabel: String = ""
   private var recordingRepository: RecordingRepository? = null
   private var wakeLock: PowerManager.WakeLock? = null
   private var isManualSession: Boolean = false
@@ -75,12 +76,14 @@ class CallRecordingService : Service() {
       PackageManager.PERMISSION_GRANTED
     ) {
       RecorderStateHolder.update { it.copy(lastError = "Microphone permission is required.") }
+      RecorderStateHolder.logEvent("Blocked: Missing Microphone permission")
       stopSelf()
       return
     }
 
     if (mediaRecorder != null) {
       if (caller.isNotBlank() && RecorderStateHolder.state.value.callerLabel.isBlank()) {
+        currentCallerLabel = caller
         RecorderStateHolder.update { it.copy(callerLabel = caller) }
         updateNotification(caller)
       }
@@ -88,6 +91,7 @@ class CallRecordingService : Service() {
     }
 
     isManualSession = manual
+    currentCallerLabel = caller
     val notification = buildRecordingNotification(caller)
     try {
       startForeground(
@@ -100,41 +104,47 @@ class CallRecordingService : Service() {
       RecorderStateHolder.update {
         it.copy(
           isRecording = false,
-          lastError = "Tap the notification to start recording (Android background mic protection).",
+          lastError = "Android 14+ blocked silent mic start — tap the notification or Quick Tile.",
         )
       }
+      RecorderStateHolder.logEvent("FGS mic blocked in background -> posted tap prompt")
       stopSelf()
       return
     }
 
     val prefs = AppPreferences(this)
     val preferred = prefs.getAudioSourceSync()
+    val samsungMode = prefs.isSamsungModeEnabledSync()
     val candidates =
-      listOf(preferred, AudioSourceOption.VOICE_RECOGNITION, AudioSourceOption.MIC).distinct()
+      if (samsungMode) {
+        listOf(
+          preferred,
+          AudioSourceOption.CAMCORDER,
+          AudioSourceOption.VOICE_RECOGNITION,
+          AudioSourceOption.MIC,
+        ).distinct()
+      } else {
+        listOf(preferred, AudioSourceOption.VOICE_RECOGNITION, AudioSourceOption.MIC).distinct()
+      }
 
     val repo = recordingRepository ?: RecordingRepository(this)
-    val customFolderUri = prefs.getCustomFolderUriSync()
+    val tempFile = repo.createTempRecordingFile()
 
     var startedOption: AudioSourceOption? = null
     var lastException: Exception? = null
 
     for (option in candidates) {
-      val handle = repo.openOutputHandle(caller, customFolderUri)
-      if (handle == null) {
-        lastException = IllegalStateException("Unable to create output file in selected folder.")
-        break
-      }
       try {
-        val recorder = createConfiguredRecorder(option.androidSource, handle)
+        val recorder = createConfiguredRecorder(option.androidSource, tempFile)
         recorder.prepare()
         recorder.start()
         mediaRecorder = recorder
-        currentOutputHandle = handle
+        currentTempFile = tempFile
         startedOption = option
         break
       } catch (e: Exception) {
         lastException = e
-        repo.finalizeOutput(handle, validRecording = false)
+        runCatching { tempFile.delete() }
       }
     }
 
@@ -145,6 +155,7 @@ class CallRecordingService : Service() {
           lastError = "Mic busy or blocked by system: ${lastException?.message ?: "unknown error"}",
         )
       }
+      RecorderStateHolder.logEvent("Mic start failed: ${lastException?.message}")
       stopForeground(STOP_FOREGROUND_REMOVE)
       stopSelf()
       return
@@ -154,10 +165,11 @@ class CallRecordingService : Service() {
     clearPendingPromptNotification()
 
     val now = System.currentTimeMillis()
+    val displayCaller = caller.ifBlank { if (manual) "Manual Recording" else "Active Call" }
     RecorderStateHolder.update {
       it.copy(
         isRecording = true,
-        callerLabel = caller.ifBlank { if (manual) "Manual Recording" else "Active Call" },
+        callerLabel = displayCaller,
         startedAtMs = now,
         activeSourceLabel = startedOption.label,
         isSpeakerphoneActive = AudioRoutingHelper.isSpeakerphoneActive(this),
@@ -165,14 +177,12 @@ class CallRecordingService : Service() {
         lastError = null,
       )
     }
+    RecorderStateHolder.logEvent("Recording started ($displayCaller via ${startedOption.id})")
 
     startRoutingMonitor()
   }
 
-  private fun createConfiguredRecorder(
-    audioSource: Int,
-    handle: RecordingOutputHandle,
-  ): MediaRecorder {
+  private fun createConfiguredRecorder(audioSource: Int, outputFile: File): MediaRecorder {
     val recorder =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         MediaRecorder(this)
@@ -186,7 +196,7 @@ class CallRecordingService : Service() {
       setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
       setAudioEncodingBitRate(128_000)
       setAudioSamplingRate(44_100)
-      setOutputFile(handle.pfd.fileDescriptor)
+      setOutputFile(outputFile.absolutePath)
     }
   }
 
@@ -206,6 +216,7 @@ class CallRecordingService : Service() {
             if (!inCall) {
               nonCallSeconds++
               if (nonCallSeconds >= 4) {
+                RecorderStateHolder.logEvent("Call audio ended -> saving file")
                 stopRecordingAndSelf()
                 break
               }
@@ -224,8 +235,10 @@ class CallRecordingService : Service() {
 
     val recorder = mediaRecorder
     mediaRecorder = null
-    val handle = currentOutputHandle
-    currentOutputHandle = null
+    val tempFile = currentTempFile
+    currentTempFile = null
+    val callerLabel = currentCallerLabel
+    currentCallerLabel = ""
 
     var valid = false
     if (recorder != null) {
@@ -240,10 +253,6 @@ class CallRecordingService : Service() {
       }
     }
 
-    if (handle != null) {
-      (recordingRepository ?: RecordingRepository(this)).finalizeOutput(handle, valid)
-    }
-
     releaseWakeLock()
     RecorderStateHolder.update {
       it.copy(
@@ -252,6 +261,21 @@ class CallRecordingService : Service() {
         startedAtMs = 0L,
         activeSourceLabel = "",
       )
+    }
+
+    val repo = recordingRepository ?: RecordingRepository(this)
+    val customFolderUri = AppPreferences(this).getCustomFolderUriSync()
+    if (tempFile != null) {
+      if (valid) {
+        val saved = repo.exportTempRecording(tempFile, callerLabel, customFolderUri)
+        if (saved != null) {
+          RecorderStateHolder.logEvent("Saved recording to storage")
+        } else {
+          RecorderStateHolder.logEvent("Export failed or recording too short")
+        }
+      } else {
+        runCatching { tempFile.delete() }
+      }
     }
     RecorderStateHolder.notifyRecordingsChanged()
 
@@ -279,7 +303,7 @@ class CallRecordingService : Service() {
     val speaker = AudioRoutingHelper.isSpeakerphoneActive(this)
     val subtitle =
       if (speaker) "Speakerphone active • made by darshil"
-      else "Mic active (enable Speakerphone for two-way audio) • made by darshil"
+      else "Mic active (Speakerphone recommended) • made by darshil"
 
     return NotificationCompat.Builder(this, CHANNEL_RECORDING)
       .setSmallIcon(R.drawable.ic_tile_mic)

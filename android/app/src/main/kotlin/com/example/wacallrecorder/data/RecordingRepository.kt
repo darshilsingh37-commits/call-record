@@ -6,11 +6,11 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Environment
-import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.example.wacallrecorder.model.RecorderRuntimeState
 import com.example.wacallrecorder.model.RecordingItem
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -32,33 +32,55 @@ object RecorderStateHolder {
     _state.update(transform)
   }
 
+  fun logEvent(message: String) {
+    val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+    _state.update { current ->
+      val updated = (listOf("$time • $message") + current.recentEvents).take(8)
+      current.copy(recentEvents = updated)
+    }
+  }
+
   fun notifyRecordingsChanged() {
     _recordingsVersion.update { it + 1L }
   }
 }
 
-data class RecordingOutputHandle(
-  val uri: Uri,
-  val pfd: ParcelFileDescriptor,
-  val isMediaStorePending: Boolean,
-)
-
 class RecordingRepository(context: Context) {
   private val appContext = context.applicationContext
   private val resolver = appContext.contentResolver
 
-  fun openOutputHandle(callerLabel: String, customTreeUriString: String?): RecordingOutputHandle? {
-    val fileName = buildFileName(callerLabel)
-    if (!customTreeUriString.isNullOrBlank()) {
-      val treeUri = runCatching { Uri.parse(customTreeUriString) }.getOrNull()
-      if (treeUri != null) {
-        createDocumentOutput(treeUri, fileName)?.let { return it }
-      }
+  fun createTempRecordingFile(): File =
+    File(appContext.cacheDir, "rec_tmp_${System.currentTimeMillis()}.m4a")
+
+  /**
+   * Exports a finished local .m4a temp file cleanly into the user-selected SAF folder
+   * or MediaStore Downloads/Call Record, then deletes the temp file.
+   */
+  fun exportTempRecording(
+    tempFile: File,
+    callerLabel: String,
+    customTreeUriString: String?,
+  ): Uri? {
+    if (!tempFile.exists() || tempFile.length() < 1024L) {
+      runCatching { tempFile.delete() }
+      return null
     }
-    return createDownloadsMediaStoreOutput(fileName)
+
+    val fileName = buildFileName(callerLabel)
+    val savedUri =
+      if (!customTreeUriString.isNullOrBlank()) {
+        val treeUri = runCatching { Uri.parse(customTreeUriString) }.getOrNull()
+        treeUri?.let { copyToTreeUri(tempFile, it, fileName) }
+          ?: copyToDownloadsMediaStore(tempFile, fileName)
+      } else {
+        copyToDownloadsMediaStore(tempFile, fileName)
+      }
+
+    runCatching { tempFile.delete() }
+    return savedUri
   }
 
-  private fun createDocumentOutput(treeUri: Uri, fileName: String): RecordingOutputHandle? {
+  private fun copyToTreeUri(source: File, treeUri: Uri, fileName: String): Uri? {
     return try {
       val parentDocUri =
         DocumentsContract.buildDocumentUriUsingTree(
@@ -68,14 +90,16 @@ class RecordingRepository(context: Context) {
       val docUri =
         DocumentsContract.createDocument(resolver, parentDocUri, "audio/mp4", fileName)
           ?: return null
-      val pfd = resolver.openFileDescriptor(docUri, "rw") ?: return null
-      RecordingOutputHandle(uri = docUri, pfd = pfd, isMediaStorePending = false)
+      resolver.openOutputStream(docUri)?.use { out ->
+        source.inputStream().use { input -> input.copyTo(out) }
+      } ?: return null
+      docUri
     } catch (_: Exception) {
       null
     }
   }
 
-  private fun createDownloadsMediaStoreOutput(fileName: String): RecordingOutputHandle? {
+  private fun copyToDownloadsMediaStore(source: File, fileName: String): Uri? {
     return try {
       val values =
         ContentValues().apply {
@@ -85,22 +109,14 @@ class RecordingRepository(context: Context) {
           put(MediaStore.Downloads.IS_PENDING, 1)
         }
       val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-      val pfd = resolver.openFileDescriptor(uri, "rw") ?: return null
-      RecordingOutputHandle(uri = uri, pfd = pfd, isMediaStorePending = true)
+      resolver.openOutputStream(uri)?.use { out ->
+        source.inputStream().use { input -> input.copyTo(out) }
+      }
+      val doneValues = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+      resolver.update(uri, doneValues, null, null)
+      uri
     } catch (_: Exception) {
       null
-    }
-  }
-
-  fun finalizeOutput(handle: RecordingOutputHandle, validRecording: Boolean) {
-    runCatching { handle.pfd.close() }
-    if (!validRecording) {
-      runCatching { resolver.delete(handle.uri, null, null) }
-      return
-    }
-    if (handle.isMediaStorePending) {
-      val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-      runCatching { resolver.update(handle.uri, values, null, null) }
     }
   }
 

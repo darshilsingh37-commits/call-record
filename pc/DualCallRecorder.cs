@@ -10,8 +10,7 @@ public sealed class DualCallRecorder : IDisposable
     private const int TargetSampleRate = 44100;
     private const int TargetChannels = 2;
 
-    private WasapiLoopbackCapture? _loopbackCapture;
-    private WasapiCapture? _micCapture;
+    private readonly List<IWaveIn> _activeCaptures = [];
     private WaveFileWriter? _tempWavWriter;
     private CancellationTokenSource? _mixCts;
     private Task? _mixTask;
@@ -45,75 +44,99 @@ public sealed class DualCallRecorder : IDisposable
 
             try
             {
-                var loopback = new WasapiLoopbackCapture();
-                var loopbackBuffer = new BufferedWaveProvider(loopback.WaveFormat)
-                {
-                    DiscardOnBufferOverflow = true,
-                    ReadFully = true,
-                };
-                loopback.DataAvailable += (_, e) =>
-                {
-                    if (e.BytesRecorded > 0)
-                        loopbackBuffer.AddSamples(e.Buffer, 0, e.BytesRecorded);
-                };
+                var sampleInputs = new List<ISampleProvider>();
+                using var enumerator = new MMDeviceEnumerator();
 
-                WasapiCapture? mic = null;
-                BufferedWaveProvider? micBuffer = null;
-                try
+                // Capture BOTH Communications and Multimedia render endpoints (handles Bluetooth HFP + speakers).
+                var renderIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var role in new[] { Role.Communications, Role.Multimedia })
                 {
-                    mic = new WasapiCapture();
-                    micBuffer = new BufferedWaveProvider(mic.WaveFormat)
+                    try
                     {
-                        DiscardOnBufferOverflow = true,
-                        ReadFully = true,
-                    };
-                    mic.DataAvailable += (_, e) =>
+                        var renderDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, role);
+                        if (renderIds.Add(renderDevice.ID))
+                        {
+                            var loopback = new WasapiLoopbackCapture(renderDevice);
+                            var buffer = AttachCapture(loopback);
+                            sampleInputs.Add(NormalizeToTarget(buffer.ToSampleProvider()));
+                        }
+                        else
+                        {
+                            renderDevice.Dispose();
+                        }
+                    }
+                    catch
                     {
-                        if (e.BytesRecorded > 0)
-                            micBuffer.AddSamples(e.Buffer, 0, e.BytesRecorded);
-                    };
-                }
-                catch
-                {
-                    mic?.Dispose();
-                    mic = null;
-                    micBuffer = null;
+                        // Endpoint may not exist on all systems.
+                    }
                 }
 
-                var inputs = new List<ISampleProvider>
+                // Capture Communications microphone (fallback Console).
+                foreach (var role in new[] { Role.Communications, Role.Console })
                 {
-                    NormalizeToTarget(loopbackBuffer.ToSampleProvider())
-                };
-                if (micBuffer != null)
-                {
-                    inputs.Add(NormalizeToTarget(micBuffer.ToSampleProvider()));
+                    try
+                    {
+                        var micDevice = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, role);
+                        var mic = new WasapiCapture(micDevice);
+                        var buffer = AttachCapture(mic);
+                        sampleInputs.Add(NormalizeToTarget(buffer.ToSampleProvider()));
+                        break;
+                    }
+                    catch
+                    {
+                        // Try next role if unavailable.
+                    }
                 }
 
-                var mixer = new MixingSampleProvider(inputs) { ReadFully = true };
-                var targetFormat = WaveFormat.CreateIeeeFloatWaveFormat(TargetSampleRate, TargetChannels);
-                _tempWavWriter = new WaveFileWriter(_tempWavPath, targetFormat);
+                if (sampleInputs.Count == 0)
+                {
+                    throw new InvalidOperationException("No active audio render or capture device found.");
+                }
 
-                _loopbackCapture = loopback;
-                _micCapture = mic;
+                var mixer = new MixingSampleProvider(sampleInputs) { ReadFully = true };
+                // Use 16-bit PCM WAV so MediaFoundation AAC conversion succeeds cleanly on every Windows build.
+                _tempWavWriter = new WaveFileWriter(_tempWavPath, new WaveFormat(TargetSampleRate, 16, TargetChannels));
+
                 _mixCts = new CancellationTokenSource();
-
                 ActiveAppLabel = string.IsNullOrWhiteSpace(appLabel) ? "Call" : appLabel;
                 StartedAtUtc = DateTime.UtcNow;
                 IsRecording = true;
 
-                loopback.StartRecording();
-                mic?.StartRecording();
+                foreach (var cap in _activeCaptures)
+                {
+                    cap.StartRecording();
+                }
 
                 var token = _mixCts.Token;
-                _mixTask = Task.Run(() => MixLoop(mixer, _tempWavWriter, token), token);
+                var pcmProvider = new SampleToWaveProvider16(mixer);
+                _mixTask = Task.Run(() => MixLoop(pcmProvider, _tempWavWriter, token), token);
             }
             catch (Exception ex)
             {
                 CleanupCaptureResources();
                 IsRecording = false;
-                RecordingError?.Invoke($"Failed to start audio capture: {ex.Message}");
+                RecordingError?.Invoke($"Audio capture error: {ex.Message}");
             }
         }
+    }
+
+    private BufferedWaveProvider AttachCapture(IWaveIn capture)
+    {
+        var buffer = new BufferedWaveProvider(capture.WaveFormat)
+        {
+            DiscardOnBufferOverflow = true,
+            ReadFully = true,
+            BufferDuration = TimeSpan.FromSeconds(2),
+        };
+        capture.DataAvailable += (_, e) =>
+        {
+            if (e.BytesRecorded > 0)
+            {
+                buffer.AddSamples(e.Buffer, 0, e.BytesRecorded);
+            }
+        };
+        _activeCaptures.Add(capture);
+        return buffer;
     }
 
     public void Stop()
@@ -163,7 +186,6 @@ public sealed class DualCallRecorder : IDisposable
             }
             catch
             {
-                // Fallback to WAV if Windows Media Foundation AAC codec is unavailable.
                 var fallbackWav = Path.ChangeExtension(m4aPath, ".wav");
                 File.Move(wavPath, fallbackWav, overwrite: true);
                 RecordingSaved?.Invoke(fallbackWav);
@@ -176,25 +198,30 @@ public sealed class DualCallRecorder : IDisposable
         }
     }
 
-    private static void MixLoop(ISampleProvider mixer, WaveFileWriter writer, CancellationToken token)
+    private static void MixLoop(IWaveProvider pcmProvider, WaveFileWriter writer, CancellationToken token)
     {
         var sw = Stopwatch.StartNew();
-        long samplesWrittenPerChannel = 0;
-        var floatBuffer = new float[TargetSampleRate * TargetChannels / 10]; // 100ms chunks
+        long bytesWritten = 0;
+        const int bytesPerFrame = TargetChannels * 2; // 16-bit stereo = 4 bytes/frame
+        const int bytesPerSecond = TargetSampleRate * bytesPerFrame;
+        var byteBuffer = new byte[bytesPerSecond / 10]; // 100ms chunk
 
         while (!token.IsCancellationRequested)
         {
-            var targetTotalSamples = (long)(sw.Elapsed.TotalSeconds * TargetSampleRate);
-            var delta = targetTotalSamples - samplesWrittenPerChannel;
+            var targetBytes = ((long)(sw.Elapsed.TotalSeconds * TargetSampleRate)) * bytesPerFrame;
+            var delta = targetBytes - bytesWritten;
             if (delta > 0)
             {
-                var framesToRead = (int)Math.Min(delta, floatBuffer.Length / TargetChannels);
-                var samplesToRead = framesToRead * TargetChannels;
-                var read = mixer.Read(floatBuffer, 0, samplesToRead);
-                if (read > 0)
+                var toRead = (int)Math.Min(delta, byteBuffer.Length);
+                toRead -= toRead % bytesPerFrame;
+                if (toRead > 0)
                 {
-                    writer.WriteSamples(floatBuffer, 0, read);
-                    samplesWrittenPerChannel += read / TargetChannels;
+                    var read = pcmProvider.Read(byteBuffer, 0, toRead);
+                    if (read > 0)
+                    {
+                        writer.Write(byteBuffer, 0, read);
+                        bytesWritten += read;
+                    }
                 }
             }
             Thread.Sleep(20);
@@ -219,12 +246,12 @@ public sealed class DualCallRecorder : IDisposable
 
     private void CleanupCaptureResources()
     {
-        try { _loopbackCapture?.StopRecording(); } catch { /* ignore */ }
-        try { _micCapture?.StopRecording(); } catch { /* ignore */ }
-        _loopbackCapture?.Dispose();
-        _micCapture?.Dispose();
-        _loopbackCapture = null;
-        _micCapture = null;
+        foreach (var cap in _activeCaptures)
+        {
+            try { cap.StopRecording(); } catch { /* ignore */ }
+            cap.Dispose();
+        }
+        _activeCaptures.Clear();
 
         try { _tempWavWriter?.Flush(); } catch { /* ignore */ }
         _tempWavWriter?.Dispose();

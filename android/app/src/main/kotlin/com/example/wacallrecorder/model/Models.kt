@@ -8,10 +8,16 @@ enum class AudioSourceOption(
   val subtitle: String,
   val androidSource: Int,
 ) {
+  CAMCORDER(
+    id = "camcorder",
+    label = "Samsung Dual-Mic (Camcorder)",
+    subtitle = "High-sensitivity mic array; best for capturing speakerphone on Galaxy S23.",
+    androidSource = MediaRecorder.AudioSource.CAMCORDER,
+  ),
   VOICE_RECOGNITION(
     id = "voice_recognition",
-    label = "Voice Recognition (Recommended)",
-    subtitle = "Balanced mic sensitivity; captures speakerphone cleanly on Android 11+.",
+    label = "Voice Recognition (Balanced)",
+    subtitle = "Balanced mic sensitivity across Android 11+ phones.",
     androidSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
   ),
   MIC(
@@ -57,6 +63,7 @@ data class RecorderRuntimeState(
   val isSpeakerphoneActive: Boolean = false,
   val isInCommunicationMode: Boolean = false,
   val lastError: String? = null,
+  val recentEvents: List<String> = emptyList(),
 )
 
 data class SetupStatus(

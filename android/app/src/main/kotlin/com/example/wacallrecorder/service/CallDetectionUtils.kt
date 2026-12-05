@@ -21,6 +21,9 @@ object CallDetectionUtils {
     mapOf(
       "com.whatsapp" to "WhatsApp",
       "com.whatsapp.w4b" to "WA Business",
+      "com.samsung.android.incallui" to "Samsung Phone",
+      "com.samsung.android.dialer" to "Samsung Phone",
+      "com.google.android.dialer" to "Phone",
       "org.telegram.messenger" to "Telegram",
       "org.telegram.messenger.web" to "Telegram",
       "org.thunderdog.challegram" to "Telegram X",
