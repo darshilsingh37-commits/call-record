@@ -177,7 +177,7 @@ public sealed class DualCallRecorder : IDisposable
             ActiveAppLabel = string.Empty;
         }
 
-        if (!string.IsNullOrEmpty(wavPath) && !string.IsNullOrEmpty(m4aPath) && File.Exists(wavPath))
+        if (wavPath != null && m4aPath != null && File.Exists(wavPath))
         {
             Task.Run(() => FinalizeAudioFile(wavPath, m4aPath));
         }
