@@ -1,0 +1,18 @@
+# Android build & IDE caches
+android/.gradle/
+android/build/
+android/*/build/
+android/.idea/
+android/local.properties
+*.iml
+
+# PC build & temp caches
+pc/bin/
+pc/obj/
+pc/publish_out/
+
+# OS & temp files
+.DS_Store
+Thumbs.db
+*.tmp
+*.log

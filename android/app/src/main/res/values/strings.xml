@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Call Record</string>
+    <string name="notification_listener_label">Call Record Detector</string>
+    <string name="accessibility_service_label">Call Record System Helper</string>
+    <string name="accessibility_service_description">Detects when a WhatsApp, VoIP, or phone call screen opens so recording can start reliably in the background without reading screen text or keystrokes. Made by darshil.</string>
+    <string name="tile_label">Call Record</string>
+</resources>
