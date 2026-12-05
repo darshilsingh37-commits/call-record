@@ -22,6 +22,22 @@ public sealed class DualCallRecorder : IDisposable
     public bool IsRecording { get; private set; }
     public string ActiveAppLabel { get; private set; } = string.Empty;
     public DateTime StartedAtUtc { get; private set; }
+    public float CurrentPeakLevel { get; private set; }
+
+    public static string GetActiveAudioSummary()
+    {
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            var render = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Communications).FriendlyName;
+            var capture = en.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications).FriendlyName;
+            return $"Output: {render}  •  Mic: {capture}";
+        }
+        catch
+        {
+            return "Audio devices ready";
+        }
+    }
 
     public event Action<string>? RecordingSaved;
     public event Action<string>? RecordingError;
@@ -148,6 +164,7 @@ public sealed class DualCallRecorder : IDisposable
         {
             if (!IsRecording) return;
             IsRecording = false;
+            CurrentPeakLevel = 0f;
 
             _mixCts?.Cancel();
             try { _mixTask?.Wait(1500); } catch { /* ignore */ }
@@ -198,7 +215,7 @@ public sealed class DualCallRecorder : IDisposable
         }
     }
 
-    private static void MixLoop(IWaveProvider pcmProvider, WaveFileWriter writer, CancellationToken token)
+    private void MixLoop(IWaveProvider pcmProvider, WaveFileWriter writer, CancellationToken token)
     {
         var sw = Stopwatch.StartNew();
         long bytesWritten = 0;
@@ -221,11 +238,24 @@ public sealed class DualCallRecorder : IDisposable
                     {
                         writer.Write(byteBuffer, 0, read);
                         bytesWritten += read;
+                        CurrentPeakLevel = ComputePeak(byteBuffer, read);
                     }
                 }
             }
             Thread.Sleep(20);
         }
+    }
+
+    private static float ComputePeak(byte[] pcm16, int count)
+    {
+        short maxSample = 0;
+        for (int i = 0; i + 1 < count; i += 4)
+        {
+            short sample = (short)(pcm16[i] | (pcm16[i + 1] << 8));
+            short abs = sample == short.MinValue ? short.MaxValue : Math.Abs(sample);
+            if (abs > maxSample) maxSample = abs;
+        }
+        return Math.Clamp((maxSample / 32767f) * 2.5f, 0f, 1f);
     }
 
     private static ISampleProvider NormalizeToTarget(ISampleProvider source)
